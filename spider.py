@@ -3,6 +3,10 @@ import argparse
 from urllib.parse import urlparse, urljoin, urldefrag
 import requests
 from html.parser import HTMLParser
+import os
+
+
+EXTENSIONS = ('.jpg', '.jpeg', '.png', '.gif', '.svg', '.bmp')
 
 class   LinkParser(HTMLParser):
         def __init__(self):
@@ -60,12 +64,37 @@ def parse_args():
 
 def fetch_url(url):
     try:
-        res = requests.get(url)
+        res = requests.get(url, timeout=10, stream=True)
         res.raise_for_status()
+        content_type = res.headers.get('Content-Type', '')
+        if 'text/html' not in content_type:
+            res.close
+            return None
+        return res.text
     except requests.exceptions.RequestException as e:
-        print(f"Error ferching {url} : {e}")
+        print(f"Error fetching {url} : {e}")
         return None
-    return res.text
+
+
+def download_image(images, url, path):
+    os.makedirs(path, exist_ok=True)
+    
+    for src in images:
+        if src.startswith('data:'):
+            continue
+        full = urljoin(url, src)
+        name = os.path.basename(urlparse(full).path)
+        if not name.lower().endswith(EXTENSIONS):
+            continue
+        try:
+            res = requests.get(full, timeout=10)
+            res.raise_for_status()
+        except requests.exceptions.RequestException as e:
+            print(f"Error downloading {full}: {e}")
+            continue
+        with open(os.path.join(path, name), 'wb') as f:
+            f.write(res.content)
+            
 
 
 def spider(url, depth, max_depth, domaine, visited, path):
@@ -78,23 +107,30 @@ def spider(url, depth, max_depth, domaine, visited, path):
         return
 
     links, images = extract_links(html)
-    print(links)
-    print(images)
-    # download_img(images, url, path)
+    download_image(images, url, path)
 
-    for href in links:
-        full = urljoin(url, href)
-        full, _ = urldefrag(full)
-        parsed = urlparse(full)
-        if parsed.scheme in ('http', 'https') and parsed.netloc == domaine:
-            spider(full, depth + 1, max_depth, domaine, visited, path)
+    if depth < max_depth:
+        for href in links:
+            full = urljoin(url, href)
+            print(f"full: {full}")
+            full, _ = urldefrag(full)
+            parsed = urlparse(full)
+            if parsed.scheme in ('http', 'https') and parsed.netloc == domaine:
+                spider(full, depth + 1, max_depth, domaine, visited, path)
+
 
 def main():
     args = parse_args()
     domaine = urlparse(args.url).netloc
     visited = set()
-    spider(args.url, 0, args.l, domaine, visited, args.p)
-    print(domaine)
+    if args.l and not args.r:
+        print("Only the given page will be crawled (depth 0). Use -r to download recursively.")    
+    max_depth = args.l if args.r else 0
+    try:
+        spider(args.url, 0, max_depth, domaine, visited, args.p)
+    except KeyboardInterrupt:
+        print("\nInterrupted by user")
+
 
 if __name__ == '__main__':
     main()
